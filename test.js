@@ -99,6 +99,14 @@ test('белая шашка бит вперёд и назад', () => {
   assert.ok(hasCap(caps, 2, 1));
 });
 
+test('простая шашка приземляется только сразу за сбитой, не летит дальше', () => {
+  const b = emptyBoard();
+  set(b, [[4, 3, 1], [3, 2, -1]]);
+  const { caps } = movesFor(b, 4, 3);
+  assert.strictEqual(caps.length, 1);
+  assert.deepStrictEqual(caps[0], { r: 2, c: 1, cap: [3, 2] });
+});
+
 test('чёрная шашка бит в обе стороны по вертикали', () => {
   const b = emptyBoard();
   set(b, [[3, 4, -1], [4, 3, 1], [2, 5, 1]]);

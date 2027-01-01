@@ -32,10 +32,14 @@ function movesFor(board, r, c) {
       rr += dr; cc += dc;
     }
     if (inB(rr, cc) && board[rr][cc] && Math.sign(board[rr][cc]) !== s) {
-      rr += dr; cc += dc;
-      while (inB(rr, cc) && !board[rr][cc]) {
-        caps.push({ r: rr, c: cc, cap: [rr - dr, cc - dc] });
-        rr += dr; cc += dc;
+      const lr = rr + dr, lc = cc + dc;
+      if (inB(lr, lc) && !board[lr][lc]) caps.push({ r: lr, c: lc, cap: [rr, cc] });
+      if (king) {
+        let r2 = lr, c2 = lc;
+        while (inB(r2, c2) && !board[r2][c2]) {
+          if (r2 !== lr || c2 !== lc) caps.push({ r: r2, c: c2, cap: [rr, cc] });
+          r2 += dr; c2 += dc;
+        }
       }
     }
   }
