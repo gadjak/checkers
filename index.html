@@ -74,7 +74,7 @@
   </div>
 </div>
 
-<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js"></script>
 <script src="logic.js"></script>
 <script>
 const boardEl = document.getElementById('board');
@@ -225,38 +225,70 @@ async function joinStart() {
   show('joinView');
 }
 
-function randId() {
-  return 'shashki-' + Math.random().toString(36).slice(2, 8);
+const MQTT_URL = 'wss://broker.emqx.io:8084/mqtt';
+let mqttc = null;
+
+function mqttConnect(cb) {
+  mqttc = mqtt.connect(MQTT_URL, { clientId: 'shk' + Math.random().toString(16).slice(2, 10), clean: true, reconnectPeriod: 2000 });
+  mqttc.on('connect', cb);
+  mqttc.on('error', e => setStatus('Ошибка сети: ' + e.message));
 }
+
+function roomCode() { return Math.random().toString(36).slice(2, 8); }
 
 function quickHost() {
   show('hostView');
   setStatus('Создаю комнату...');
-  const peer = new Peer(randId());
-  peer.on('open', id => {
-    const link = location.href.split('#')[0] + '#join=' + id;
-    document.getElementById('inviteLink').value = link;
-    setStatus('');
-  });
-  peer.on('error', e => setStatus('Ошибка: ' + e.type));
-  peer.on('connection', conn => {
-    dc = conn;
-    mySide = 1;
-    wireDC();
-    conn.on('open', () => { sendNet({ t: 'sync', board, turn }); online = true; closeModal(); setStatus('Подключено. Ваш цвет: Белые'); });
+  const room = roomCode();
+  mqttConnect(() => {
+    mqttc.subscribe('shashki6/' + room + '/hb', () => {
+      document.getElementById('inviteLink').value = location.href.split('#')[0] + '#r=' + room;
+      setStatus('Ожидание друга...');
+    });
+    mqttc.on('message', async (topic, msg) => {
+      if (!topic.endsWith('/hb')) return;
+      const m = JSON.parse(msg.toString());
+      if (m.t !== 'offer') return;
+      try {
+        pc = makePC();
+        pc.ondatachannel = e => {
+          dc = e.channel;
+          dc.onopen = () => { mySide = 1; online = true; sendNet({ t: 'sync', board, turn }); closeModal(); setStatus('Подключено. Ваш цвет: Белые'); };
+          wireDC();
+        };
+        await pc.setRemoteDescription({ type: 'offer', sdp: m.sdp });
+        const ans = await pc.createAnswer();
+        await pc.setLocalDescription(ans);
+        await waitIce(pc);
+        mqttc.publish('shashki6/' + room + '/ha', JSON.stringify({ t: 'answer', sdp: pc.localDescription.sdp }));
+      } catch (e) { setStatus('Ошибка соединения: ' + e.message); }
+    });
   });
 }
 
-function quickJoin(id) {
+async function quickJoin(room) {
   closeModal();
   setStatus('Подключаюсь к игре...');
-  const peer = new Peer();
-  peer.on('error', e => setStatus('Ошибка: ' + e.type + '. Проверьте ссылку.'));
-  const conn = peer.connect(id, { reliable: true });
-  conn.on('open', () => {
-    dc = conn; mySide = -1; online = true;
-    wireDC();
-    closeModal(); setStatus('Подключено. Ваш цвет: Чёрные');
+  mqttConnect(() => {
+    pc = makePC();
+    dc = pc.createDataChannel('game');
+    dc.onopen = () => { mySide = -1; online = true; wireDC(); closeModal(); setStatus('Подключено. Ваш цвет: Чёрные'); };
+    mqttc.subscribe('shashki6/' + room + '/ha', () => {
+      mqttc.on('message', async (topic, msg) => {
+        if (!topic.endsWith('/ha')) return;
+        const m = JSON.parse(msg.toString());
+        if (m.t === 'answer') {
+          try { await pc.setRemoteDescription({ type: 'answer', sdp: m.sdp }); }
+          catch (e) { setStatus('Ошибка: ' + e.message); }
+        }
+      });
+      (async () => {
+        const off = await pc.createOffer();
+        await pc.setLocalDescription(off);
+        await waitIce(pc);
+        mqttc.publish('shashki6/' + room + '/hb', JSON.stringify({ t: 'offer', sdp: pc.localDescription.sdp }));
+      })();
+    });
   });
 }
 
@@ -322,7 +354,7 @@ function copyText(id) {
 }
 
 newGame(false);
-const joinMatch = location.hash.match(/#join=(.+)$/);
+const joinMatch = location.hash.match(/#r=(.+)$/);
 if (joinMatch) quickJoin(joinMatch[1]);
 </script>
 </body>
