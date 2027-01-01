@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Шашки онлайн</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, sans-serif; background: #1e2430; color: #eee;
+         display: flex; flex-direction: column; align-items: center; min-height: 100vh; padding: 16px; }
+  h1 { font-size: 22px; margin-bottom: 10px; }
+  #status { margin: 8px 0; font-size: 16px; min-height: 24px; }
+  #board { display: grid; grid-template-columns: repeat(8, 56px); grid-template-rows: repeat(8, 56px);
+           border: 6px solid #5b4632; border-radius: 6px; user-select: none; }
+  .sq { width: 56px; height: 56px; display: flex; align-items: center; justify-content: center; position: relative; }
+  .light { background: #e8d0aa; }
+  .dark { background: #9a6b3f; }
+  .sq.sel { background: #4a90d9 !important; }
+  .sq.dot::after { content: ''; width: 16px; height: 16px; border-radius: 50%; background: rgba(80,220,100,.8); position: absolute; }
+  .sq.cap::after { content: ''; position: absolute; inset: 3px; border: 3px solid rgba(255,90,90,.9); border-radius: 8px; }
+  .piece { width: 44px; height: 44px; border-radius: 50%; cursor: pointer; display: flex;
+           align-items: center; justify-content: center; font-size: 24px; box-shadow: 0 3px 5px rgba(0,0,0,.4); }
+  .w { background: radial-gradient(circle at 35% 30%, #fff, #cfcfcf); color: #b8860b; border: 2px solid #aaa; }
+  .b { background: radial-gradient(circle at 35% 30%, #555, #111); color: #ffd700; border: 2px solid #000; }
+  #controls { margin-top: 12px; display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
+  button { padding: 8px 16px; border: none; border-radius: 6px; background: #4a90d9; color: #fff;
+           cursor: pointer; font-size: 14px; }
+  button:hover { background: #3a7bc0; }
+  #modal { position: fixed; inset: 0; background: rgba(0,0,0,.7); display: none;
+           align-items: center; justify-content: center; z-index: 10; }
+  #modal.open { display: flex; }
+  #modalBox { background: #2a3242; padding: 20px; border-radius: 10px; width: 420px; max-width: 92vw; }
+  #modalBox h2 { font-size: 17px; margin-bottom: 10px; }
+  #modalBox textarea { width: 100%; height: 90px; background: #1a2030; color: #9f9; border: 1px solid #444;
+                       border-radius: 6px; font-size: 11px; margin: 8px 0; padding: 6px; resize: vertical; }
+  #modalBox p { font-size: 13px; color: #bbb; margin: 6px 0; }
+  #modalBox button { margin-top: 6px; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<h1>♛ Шашки</h1>
+<div id="status"></div>
+<div id="board"></div>
+<div id="controls">
+  <button onclick="newGame(false)">Новая игра (вдвоём)</button>
+  <button onclick="openNet()">Играть с другом по сети</button>
+</div>
+
+<div id="modal">
+  <div id="modalBox">
+    <div id="netMenu">
+      <h2>Игра по сети</h2>
+      <p>Создайте игру и отправьте другу ссылку — он просто откроет её, и игра подключится сама.</p>
+      <button onclick="quickHost()">Создать игру и получить ссылку</button>
+      <button onclick="closeModal()">Отмена</button>
+    </div>
+    <div id="hostView" class="hidden">
+      <h2>Ссылка-приглашение:</h2>
+      <textarea id="inviteLink" readonly></textarea>
+      <button onclick="copyText('inviteLink')">Копировать ссылку</button>
+      <p id="hostWait">Ожидание друга...</p>
+    </div>
+    <div id="joinView" class="hidden">
+      <h2>1. Вставь код от друга:</h2>
+      <textarea id="offerIn" placeholder="Код предложения"></textarea>
+      <button onclick="joinAccept()">Создать ответ</button>
+      <div id="joinAnswerPart" class="hidden">
+        <h2>2. Отправь этот ответ другу:</h2>
+        <textarea id="answerOut" readonly></textarea>
+        <button onclick="copyText('answerOut')">Копировать</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script src="logic.js"></script>
+<script>
+const boardEl = document.getElementById('board');
+const statusEl = document.getElementById('status');
+let board, turn, selected, targets, chainPiece, gameOver;
+let online = false, mySide = 0, pc = null, dc = null;
+
+function newGame(isOnline) {
+  online = !!isOnline;
+  board = createBoard();
+  turn = 1; selected = null; targets = []; chainPiece = null; gameOver = false;
+  setStatus();
+  render();
+}
+
+function setStatus(msg) {
+  if (gameOver) { statusEl.textContent = msg; return; }
+  if (msg) { statusEl.textContent = msg; return; }
+  const who = turn === 1 ? (online && mySide === -1 ? 'Чёрные (вы)' : 'Белые') : (online && mySide === 1 ? 'Белые (вы)' : 'Чёрные');
+  statusEl.textContent = online ? 'Ход: ' + who : 'Ход: ' + (turn === 1 ? 'Белые' : 'Чёрные');
+}
+
+function select(r, c) {
+  const p = board[r][c];
+  if (!p || Math.sign(p) !== turn) return;
+  if (chainPiece && (chainPiece[0] !== r || chainPiece[1] !== c)) return;
+  selected = [r, c];
+  const { moves, caps } = movesFor(board, r, c);
+  const all = allCaps(board, turn);
+  targets = all.length ? caps : (chainPiece ? [] : moves.map(([r2, c2]) => ({ r: r2, c: c2 })));
+  render();
+}
+
+function doMove(r2, c2) {
+  const [r, c] = selected;
+  const t = targets.find(t => t.r === r2 && t.c === c2);
+  if (!t) return;
+  if (t.cap) {
+    applyJump(board, [r, c], [r2, c2], t.cap);
+    sendNet({ t: 'move', from: [r, c], to: [r2, c2], cap: t.cap });
+    const more = movesFor(board, r2, c2).caps;
+    if (more.length) {
+      chainPiece = [r2, c2];
+      selected = [r2, c2];
+      targets = more;
+      render();
+      return;
+    }
+  } else {
+    applyMove(board, [r, c], [r2, c2]);
+    sendNet({ t: 'move', from: [r, c], to: [r2, c2], cap: null });
+  }
+  chainPiece = null; selected = null; targets = [];
+  turn = -turn;
+  checkEnd();
+  render();
+}
+
+function checkEnd() {
+  if (!anyMoves(board, turn)) {
+    gameOver = true;
+    const winner = -turn === 1 ? 'Белые победили!' : 'Чёрные победили!';
+    setStatus(winner);
+  }
+}
+
+function render() {
+  boardEl.innerHTML = '';
+  for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) {
+    const sq = document.createElement('div');
+    sq.className = 'sq ' + ((r + c) % 2 === 1 ? 'dark' : 'light');
+    if (selected && selected[0] === r && selected[1] === c) sq.classList.add('sel');
+    const t = targets.find(t => t.r === r && t.c === c);
+    if (t) sq.classList.add(t.cap ? 'cap' : 'dot');
+    if (board[r][c]) {
+      const pc = document.createElement('div');
+      pc.className = 'piece ' + (board[r][c] > 0 ? 'w' : 'b');
+      if (Math.abs(board[r][c]) === 2) pc.textContent = '♛';
+      sq.appendChild(pc);
+    }
+    sq.onclick = () => click(r, c);
+    boardEl.appendChild(sq);
+  }
+}
+
+function click(r, c) {
+  if (gameOver) return;
+  if (online && turn !== mySide) return;
+  if (selected) {
+    const t = targets.find(t => t.r === r && t.c === c);
+    if (t) { doMove(r, c); return; }
+  }
+  if (board[r][c] && Math.sign(board[r][c]) === turn) { select(r, c); return; }
+  selected = null; targets = []; render();
+}
+
+/* ---------- Сеть (WebRTC, обмен кодами вручную) ---------- */
+function makePC() {
+  const p = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
+  p.onconnectionstatechange = () => {
+    console.log('connectionState:', p.connectionState);
+    if (p.connectionState === 'connected') {
+      closeModal();
+      if (online) setStatus('Подключено. Ваш цвет: ' + (mySide === 1 ? 'Белые' : 'Чёрные'));
+    }
+    if (p.connectionState === 'failed') setStatus('Не удалось установить соединение. Попробуйте создать новые коды.');
+  };
+  return p;
+}
+
+function openNet() {
+  document.getElementById('modal').classList.add('open');
+  show('netMenu');
+}
+function closeModal() { document.getElementById('modal').classList.remove('open'); }
+function show(id) {
+  for (const v of ['netMenu', 'hostView', 'joinView'])
+    document.getElementById(v).classList.toggle('hidden', v !== id);
+  document.getElementById('joinAnswerPart').classList.add('hidden');
+}
+
+async function hostStart() {
+  show('hostView');
+  pc = makePC();
+  dc = pc.createDataChannel('game');
+  dc.onopen = () => {
+    mySide = 1; sendNet({ t: 'sync', board, turn });
+    online = true; closeModal(); setStatus('Подключено. Ваш цвет: Белые');
+  };
+  dc.onmessage = e => onNetMsg(JSON.parse(e.data));
+  const offer = await pc.createOffer();
+  await pc.setLocalDescription(offer);
+  await waitIce(pc);
+  document.getElementById('offerCode').value = btoa(pc.localDescription.sdp);
+}
+
+async function hostConnect() {
+  try {
+    const ans = atob(document.getElementById('answerIn').value.trim());
+    await pc.setRemoteDescription({ type: 'answer', sdp: ans });
+    setStatus('Подключение...');
+  } catch (e) {
+    alert('Неверный код ответа. Проверьте, что скопирован весь код.');
+  }
+}
+
+async function joinStart() {
+  show('joinView');
+}
+
+function randId() {
+  return 'shashki-' + Math.random().toString(36).slice(2, 8);
+}
+
+function quickHost() {
+  show('hostView');
+  setStatus('Создаю комнату...');
+  const peer = new Peer(randId());
+  peer.on('open', id => {
+    const link = location.href.split('#')[0] + '#join=' + id;
+    document.getElementById('inviteLink').value = link;
+    setStatus('');
+  });
+  peer.on('error', e => setStatus('Ошибка: ' + e.type));
+  peer.on('connection', conn => {
+    dc = conn;
+    mySide = 1;
+    wireDC();
+    conn.on('open', () => { sendNet({ t: 'sync', board, turn }); online = true; closeModal(); setStatus('Подключено. Ваш цвет: Белые'); });
+  });
+}
+
+function quickJoin(id) {
+  closeModal();
+  setStatus('Подключаюсь к игре...');
+  const peer = new Peer();
+  peer.on('error', e => setStatus('Ошибка: ' + e.type + '. Проверьте ссылку.'));
+  const conn = peer.connect(id, { reliable: true });
+  conn.on('open', () => {
+    dc = conn; mySide = -1; online = true;
+    wireDC();
+    closeModal(); setStatus('Подключено. Ваш цвет: Чёрные');
+  });
+}
+
+function wireDC() {
+  dc.onmessage = e => onNetMsg(JSON.parse(e.data));
+  dc.onclose = () => { online = false; setStatus('Друг отключился'); };
+}
+
+async function joinAccept() {
+  try {
+    const off = atob(document.getElementById('offerIn').value.trim());
+    pc = makePC();
+    pc.ondatachannel = e => {
+      dc = e.channel;
+      dc.onopen = () => {
+        mySide = -1; online = true; closeModal(); setStatus('Подключено. Ваш цвет: Чёрные');
+      };
+      dc.onmessage = ev => onNetMsg(JSON.parse(ev.data));
+    };
+    await pc.setRemoteDescription({ type: 'offer', sdp: off });
+    const answer = await pc.createAnswer();
+    await pc.setLocalDescription(answer);
+    setStatus('Собираю код ответа...');
+    await waitIce(pc);
+    document.getElementById('answerOut').value = btoa(pc.localDescription.sdp);
+    document.getElementById('joinAnswerPart').classList.remove('hidden');
+    setStatus('Код ответа готов. Отправьте его другу и подождите подключения...');
+  } catch (e) {
+    alert('Неверный код предложения. Проверьте, что скопирован весь код.');
+  }
+}
+
+function waitIce(pc) {
+  if (pc.iceGatheringState === 'complete') return Promise.resolve();
+  return new Promise(res => {
+    pc.addEventListener('icegatheringstatechange', () => {
+      if (pc.iceGatheringState === 'complete') res();
+    });
+    setTimeout(res, 5000);
+  });
+}
+
+function sendNet(obj) { if (dc && dc.readyState === 'open') dc.send(JSON.stringify(obj)); }
+
+function onNetMsg(m) {
+  if (m.t === 'sync') { board = m.board; turn = m.turn; selected = null; targets = []; chainPiece = null; render(); setStatus(); return; }
+  if (m.t === 'move') {
+    const [fr, fc] = m.from, [tr, tc] = m.to;
+    if (m.cap) {
+      applyJump(board, [fr, fc], [tr, tc], m.cap);
+    } else {
+      applyMove(board, [fr, fc], [tr, tc]);
+    }
+    const cont = m.cap && movesFor(board, tr, tc).caps.length;
+    if (cont) { chainPiece = [tr, tc]; selected = [tr, tc]; targets = movesFor(board, tr, tc).caps; }
+    else { turn = -turn; chainPiece = null; selected = null; targets = []; checkEnd(); }
+    render(); if (!gameOver) setStatus();
+  }
+}
+
+function copyText(id) {
+  navigator.clipboard.writeText(document.getElementById(id).value);
+}
+
+newGame(false);
+const joinMatch = location.hash.match(/#join=(.+)$/);
+if (joinMatch) quickJoin(joinMatch[1]);
+</script>
+</body>
+</html>
